@@ -1,0 +1,565 @@
+openapi: "3.1.0"
+info:
+  title: Employee Leave Tracker API
+  version: "1.0.0"
+  description: |
+    REST API for the Employee Leave Tracker web application.
+    All endpoints require authentication via session cookie (OIDC, set at /v1/auth/callback).
+    Schema is the source of truth; code is generated from this file (Constitution Principle XI).
+
+servers:
+  - url: /v1
+    description: Production / Staging
+
+security:
+  - cookieAuth: []
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: leave_tracker_session
+
+  schemas:
+    LeaveType:
+      type: object
+      required: [id, code, label, defaultAnnualDays]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          enum: [VACATION, SICK_LEAVE, PERSONAL_DAY, BEREAVEMENT]
+        label:
+          type: string
+        defaultAnnualDays:
+          type: integer
+          minimum: 0
+
+    LeaveStatus:
+      type: string
+      enum: [PENDING, APPROVED, REJECTED, CANCELLED]
+
+    LeaveRequest:
+      type: object
+      required: [id, employeeId, leaveType, startDate, endDate, calendarDays, status, submittedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        employeeId:
+          type: string
+          format: uuid
+        leaveType:
+          $ref: "#/components/schemas/LeaveType"
+        startDate:
+          type: string
+          format: date
+        endDate:
+          type: string
+          format: date
+        calendarDays:
+          type: integer
+          minimum: 1
+        reason:
+          type: string
+          nullable: true
+        status:
+          $ref: "#/components/schemas/LeaveStatus"
+        managerComment:
+          type: string
+          nullable: true
+        actionedAt:
+          type: string
+          format: date-time
+          nullable: true
+        submittedAt:
+          type: string
+          format: date-time
+
+    LeaveBalance:
+      type: object
+      required: [leaveType, fiscalYear, annualAllowance, daysApproved, daysPending, daysRemaining]
+      properties:
+        leaveType:
+          $ref: "#/components/schemas/LeaveType"
+        fiscalYear:
+          type: integer
+        annualAllowance:
+          type: integer
+          minimum: 0
+        daysApproved:
+          type: integer
+          minimum: 0
+        daysPending:
+          type: integer
+          minimum: 0
+        daysRemaining:
+          type: integer
+
+    EmployeeSummary:
+      type: object
+      required: [id, fullName, email, department]
+      properties:
+        id:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+        email:
+          type: string
+          format: email
+        department:
+          type: string
+          nullable: true
+
+    PaginationCursor:
+      type: object
+      required: [nextCursor, hasMore]
+      properties:
+        nextCursor:
+          type: string
+          nullable: true
+          description: Opaque cursor for next page; null when no more results
+        hasMore:
+          type: boolean
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+
+paths:
+  # ── Auth ──────────────────────────────────────────────────────────────────
+
+  /auth/login:
+    get:
+      tags: [Auth]
+      summary: Initiate OIDC login
+      description: Redirects to the SSO provider's authorization endpoint (PKCE flow).
+      security: []
+      responses:
+        "302":
+          description: Redirect to SSO provider
+
+  /auth/callback:
+    get:
+      tags: [Auth]
+      summary: OIDC callback
+      description: Exchanges authorization code for tokens; sets session cookie.
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to application after successful login
+        "400":
+          description: Invalid state or code
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Logout
+      description: Clears session cookie and invalidates server-side session.
+      responses:
+        "204":
+          description: Logged out
+
+  # ── Leave Requests ────────────────────────────────────────────────────────
+
+  /leave-requests:
+    get:
+      tags: [Leave Requests]
+      summary: List my leave requests (employee)
+      description: Returns the authenticated employee's leave history, newest first. Cursor-based pagination.
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/LeaveStatus"
+      responses:
+        "200":
+          description: Paginated leave request list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LeaveRequest"
+                  pagination:
+                    $ref: "#/components/schemas/PaginationCursor"
+        "401":
+          description: Unauthenticated
+
+    post:
+      tags: [Leave Requests]
+      summary: Submit a leave request (employee)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [leaveTypeId, startDate, endDate]
+              properties:
+                leaveTypeId:
+                  type: string
+                  format: uuid
+                startDate:
+                  type: string
+                  format: date
+                endDate:
+                  type: string
+                  format: date
+                reason:
+                  type: string
+                  maxLength: 1000
+      responses:
+        "201":
+          description: Leave request created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LeaveRequest"
+        "400":
+          description: Validation error (overlap, insufficient balance, invalid dates)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Unauthenticated
+        "422":
+          description: Business rule violation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /leave-requests/{requestId}:
+    parameters:
+      - name: requestId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+
+    get:
+      tags: [Leave Requests]
+      summary: Get a leave request
+      description: Employee can fetch their own; manager can fetch any direct report's.
+      responses:
+        "200":
+          description: Leave request detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LeaveRequest"
+        "401":
+          description: Unauthenticated
+        "403":
+          description: Forbidden — not the requester or their manager
+        "404":
+          description: Not found
+
+  /leave-requests/{requestId}/cancel:
+    post:
+      tags: [Leave Requests]
+      summary: Cancel a pending leave request (employee)
+      description: Only allowed when status is PENDING and actor is the request owner.
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Cancelled leave request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LeaveRequest"
+        "400":
+          description: Cannot cancel — not in PENDING status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Unauthenticated
+        "403":
+          description: Forbidden — not the request owner
+
+  # ── Leave Balances ────────────────────────────────────────────────────────
+
+  /leave-balances:
+    get:
+      tags: [Leave Balances]
+      summary: Get my leave balances (employee)
+      description: Returns computed balances for all leave types for the current fiscal year.
+      parameters:
+        - name: fiscalYear
+          in: query
+          schema:
+            type: integer
+          description: Defaults to current fiscal year
+      responses:
+        "200":
+          description: Balance list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, fiscalYear]
+                properties:
+                  fiscalYear:
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LeaveBalance"
+        "401":
+          description: Unauthenticated
+
+  # ── Manager: Pending Requests ─────────────────────────────────────────────
+
+  /managers/me/pending-requests:
+    get:
+      tags: [Manager]
+      summary: List pending requests from direct reports (manager)
+      description: Returns all PENDING leave requests from the authenticated manager's direct reports. Cursor-based pagination.
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: Pending requests with employee summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/LeaveRequest"
+                        - type: object
+                          required: [employee]
+                          properties:
+                            employee:
+                              $ref: "#/components/schemas/EmployeeSummary"
+                  pagination:
+                    $ref: "#/components/schemas/PaginationCursor"
+        "401":
+          description: Unauthenticated
+        "403":
+          description: Authenticated user is not a manager
+
+  /managers/me/pending-requests/{requestId}/approve:
+    post:
+      tags: [Manager]
+      summary: Approve a pending leave request (manager)
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [comment]
+              properties:
+                comment:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+      responses:
+        "200":
+          description: Approved request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LeaveRequest"
+        "400":
+          description: Missing comment or invalid state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Forbidden — not the requester's direct manager
+        "404":
+          description: Request not found
+
+  /managers/me/pending-requests/{requestId}/reject:
+    post:
+      tags: [Manager]
+      summary: Reject a pending leave request (manager)
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [comment]
+              properties:
+                comment:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+      responses:
+        "200":
+          description: Rejected request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LeaveRequest"
+        "400":
+          description: Missing comment or invalid state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Forbidden — not the requester's direct manager
+        "404":
+          description: Request not found
+
+  # ── Manager: Team Calendar ────────────────────────────────────────────────
+
+  /managers/me/team-calendar:
+    get:
+      tags: [Manager]
+      summary: Team absence calendar (manager)
+      description: Returns approved absences of direct reports for the given month. Manager sees only their own direct reports.
+      parameters:
+        - name: year
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: month
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 12
+      responses:
+        "200":
+          description: Calendar data for the requested month
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [year, month, absences]
+                properties:
+                  year:
+                    type: integer
+                  month:
+                    type: integer
+                  absences:
+                    type: array
+                    items:
+                      type: object
+                      required: [employee, startDate, endDate, leaveType]
+                      properties:
+                        employee:
+                          $ref: "#/components/schemas/EmployeeSummary"
+                        startDate:
+                          type: string
+                          format: date
+                        endDate:
+                          type: string
+                          format: date
+                        leaveType:
+                          $ref: "#/components/schemas/LeaveType"
+        "400":
+          description: Invalid year or month
+        "401":
+          description: Unauthenticated
+        "403":
+          description: Authenticated user is not a manager
+
+  # ── Leave Types ───────────────────────────────────────────────────────────
+
+  /leave-types:
+    get:
+      tags: [Leave Types]
+      summary: List all leave types
+      security: []
+      responses:
+        "200":
+          description: All supported leave types
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LeaveType"

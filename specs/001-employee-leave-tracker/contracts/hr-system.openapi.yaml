@@ -1,0 +1,124 @@
+openapi: "3.1.0"
+info:
+  title: HR System API (Consumed Contract)
+  version: "1.0.0"
+  description: |
+    Contract for the HR system API consumed by the Employee Leave Tracker.
+    This document represents the expected interface; consumer-driven contract tests
+    (msw stubs) must validate against this schema (Constitution Principle V).
+    The actual HR system vendor is organisation-specific; this contract documents
+    the minimum surface required for integration.
+
+servers:
+  - url: https://hr.example.internal/api/v1
+    description: HR System (example — replace with actual base URL from vault config)
+
+security:
+  - apiKeyHeader: []
+
+components:
+  securitySchemes:
+    apiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+
+  schemas:
+    HrEmployee:
+      type: object
+      required: [id, email, fullName, isActive]
+      properties:
+        id:
+          type: string
+          description: HR system identifier; mapped to User.sso_subject or used as a stable reference
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+        department:
+          type: string
+          nullable: true
+        managerId:
+          type: string
+          nullable: true
+          description: HR system ID of this employee's direct manager; null for root-level employees
+        isActive:
+          type: boolean
+
+    HrEmployeeList:
+      type: object
+      required: [data, nextCursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/HrEmployee"
+        nextCursor:
+          type: string
+          nullable: true
+
+paths:
+  /employees:
+    get:
+      summary: List all active employees with manager relationships
+      description: |
+        Used by the Leave Tracker's HR sync poller (every 15 minutes) to refresh the
+        local user cache and manager-employee hierarchy. Cursor-based pagination required
+        for organisations with > 1,000 employees.
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+          description: Pagination cursor from previous response
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - name: updatedSince
+          in: query
+          schema:
+            type: string
+            format: date-time
+          description: |
+            ISO 8601 UTC timestamp. When provided, returns only records updated after
+            this timestamp, enabling efficient delta synchronisation.
+      responses:
+        "200":
+          description: Employee list with manager references
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HrEmployeeList"
+        "401":
+          description: Invalid or missing API key
+        "429":
+          description: Rate limited — back off and retry
+        "503":
+          description: HR system temporarily unavailable
+
+  /employees/{employeeId}:
+    get:
+      summary: Get a single employee record
+      description: Used to refresh a specific employee's record on demand (e.g., post-login).
+      parameters:
+        - name: employeeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Employee record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HrEmployee"
+        "401":
+          description: Invalid or missing API key
+        "404":
+          description: Employee not found

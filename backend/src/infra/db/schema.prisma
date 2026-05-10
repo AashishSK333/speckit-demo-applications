@@ -1,0 +1,102 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../../infra/db/generated"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model User {
+  id           String    @id @default(uuid())
+  ssoSubject   String    @unique @map("sso_subject")
+  email        String
+  fullName     String    @map("full_name")
+  department   String?
+  managerId    String?   @map("manager_id")
+  hrSyncAt     DateTime? @map("hr_sync_at")
+  isActive     Boolean   @default(true) @map("is_active")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  manager       User?    @relation("ManagerReports", fields: [managerId], references: [id])
+  directReports User[]   @relation("ManagerReports")
+
+  leaveRequests    LeaveRequest[] @relation("EmployeeRequests")
+  actionedRequests LeaveRequest[] @relation("ManagerActions")
+  leaveBalances    LeaveBalance[]
+
+  @@index([managerId])
+  @@map("users")
+}
+
+model LeaveType {
+  id                String  @id @default(uuid())
+  code              String  @unique
+  label             String
+  defaultAnnualDays Int     @map("default_annual_days")
+
+  leaveRequests LeaveRequest[]
+  leaveBalances LeaveBalance[]
+
+  @@map("leave_types")
+}
+
+model FiscalYearConfig {
+  id                    String   @id @default(uuid())
+  fiscalYearStartMonth  Int      @default(1) @map("fiscal_year_start_month")
+  fiscalYearStartDay    Int      @default(1) @map("fiscal_year_start_day")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@map("fiscal_year_configs")
+}
+
+model LeaveBalance {
+  id              String   @id @default(uuid())
+  employeeId      String   @map("employee_id")
+  leaveTypeId     String   @map("leave_type_id")
+  fiscalYear      Int      @map("fiscal_year")
+  annualAllowance Int      @map("annual_allowance")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  employee  User      @relation(fields: [employeeId], references: [id])
+  leaveType LeaveType @relation(fields: [leaveTypeId], references: [id])
+
+  @@unique([employeeId, leaveTypeId, fiscalYear])
+  @@map("leave_balances")
+}
+
+model LeaveRequest {
+  id             String      @id @default(uuid())
+  employeeId     String      @map("employee_id")
+  leaveTypeId    String      @map("leave_type_id")
+  startDate      DateTime    @map("start_date") @db.Date
+  endDate        DateTime    @map("end_date") @db.Date
+  calendarDays   Int         @map("calendar_days")
+  reason         String?
+  status         LeaveStatus @default(PENDING)
+  managerComment String?     @map("manager_comment")
+  actionedById   String?     @map("actioned_by_id")
+  actionedAt     DateTime?   @map("actioned_at")
+  submittedAt    DateTime    @default(now()) @map("submitted_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+
+  employee   User      @relation("EmployeeRequests", fields: [employeeId], references: [id])
+  actionedBy User?     @relation("ManagerActions", fields: [actionedById], references: [id])
+  leaveType  LeaveType @relation(fields: [leaveTypeId], references: [id])
+
+  @@index([employeeId])
+  @@index([employeeId, status])
+  @@index([actionedById, status])
+  @@map("leave_requests")
+}
